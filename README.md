@@ -7,7 +7,7 @@
 > USB-HID capability to **build**, then **defeat**, a keystroke-injection
 > detector.
 
-[![tests](https://img.shields.io/badge/tests-16%20passing-brightgreen)](tests/)
+[![tests](https://img.shields.io/badge/tests-30%20passing-brightgreen)](tests/)
 [![python](https://img.shields.io/badge/python-3.9%2B-blue)](pyproject.toml)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![framing](https://img.shields.io/badge/framing-defensive%20research-blueviolet)](docs/threat_model.md)
@@ -82,16 +82,24 @@ python -m keywraith.cli report --outdir results
 ```
 
 Or with `make`: `make setup && make demo && make report`. Run the tests with
-`make test` (16 tests).
+`make test` (30 tests).
 
 Individual stages:
 
 ```bash
 python scripts/generate_dataset.py --out data/sessions.ndjson --csv data/features.csv
-python scripts/train_detector.py    --out models/detector.pkl
+python scripts/train_detector.py    --model random_forest --out models/detector.pkl
 python scripts/evaluate.py          --out results/metrics.json
 python scripts/evasion_arms_race.py --out results/arms_race.json
 python scripts/make_figures.py      --outdir figures
+```
+
+More CLI commands:
+
+```bash
+python -m keywraith.cli adversarial   # evasion-aware retraining vs a standard detector (Tier 3)
+python -m keywraith.cli stream        # real-time sliding-window detector: catch rate + time-to-detection
+python -m keywraith.cli train --model gradient_boosting   # alternative model
 ```
 
 ## Tiers
@@ -130,6 +138,16 @@ window:**
 the behavioral detector is not:**
 
 ![Per-mode recall](figures/per_mode_recall.png)
+
+**Winning the next round — evasion-aware retraining.** A *standard* detector that
+only trained on weak humanization collapses once the attacker humanizes past ~0.5.
+An *evasion-aware* detector that also trained on strong humanization reclaims the
+lost region — up to **0.95 detection at humanization level 0.9** — with **no
+increase in human false positives** (both stay at FPR ≈ 0.00). Only full
+humanization (level 1.0, statistically indistinguishable from a human, at maximum
+attacker time cost) defeats both:
+
+![Evasion-aware retraining](figures/adversarial_retrain.png)
 
 | Model | ROC-AUC | Precision | Recall | FPR |
 |---|---|---|---|---|
@@ -174,6 +192,16 @@ Note how at humanization level 0.6 the **speed already looks human** (5.9 cps, a
 40-second session) — a speed threshold is blind here — yet the machine-regular
 dwell time and low cadence variance still give the wraith away.
 
+## Real-time detection
+
+Beyond scoring whole sessions, [`keywraith.stream.StreamDetector`](keywraith/stream.py)
+runs the detector the way an EDR would — over a **sliding window of the most
+recent keystrokes**, with alert debouncing so a single noisy window doesn't fire.
+Feed it live events one at a time (`push`) or scan a session offline
+(`scan_session`); the two paths are exactly equivalent. On the Tier 1 data it
+catches injection with a **median time-to-detection of ~50 keystrokes**, at a 0%
+human false-alarm rate (`python -m keywraith.cli stream`).
+
 ## Feature set
 
 19 timing/cadence features, chosen because human and injected typing separate
@@ -193,6 +221,21 @@ simply slows down to beat a speed threshold. Full table:
 - **False positives on real humans:** fast/metronomic typists are the key
   deployability risk and are measured explicitly.
 
+## Security
+
+Software-security posture (project responsible-use rules are in the threat model):
+
+- **Tamper-evident models.** scikit-learn models are pickles, and unpickling runs
+  code. `BehavioralDetector.save()` writes a `.sha256` sidecar; `.load()` verifies
+  it by default and **refuses a tampered, corrupt, or unverifiable model**, and
+  refuses `trusted=False`. Integrity, not authenticity — still only load models you
+  trust.
+- **Input validation** on every prediction (shape + finite-value checks).
+- **No network I/O, no secrets, no untrusted deserialization of data** (datasets
+  are plain numeric NDJSON/CSV). Raw human captures are git-ignored.
+- **CI + CodeQL + Dependabot** with least-privilege `GITHUB_TOKEN` permissions
+  ([`.github/`](.github/)). See [`SECURITY.md`](SECURITY.md) for reporting.
+
 ## Threat model & ethics
 
 **Defensive framing is central and binding.** Injection is performed only against
@@ -209,18 +252,20 @@ keywraith/            core library (importable, tested)
   synthetic.py        human/machine keystroke stream generator
   attacker.py         adaptive humanized attacker + evasion cost
   features.py         behavioral feature extraction (19 features)
-  detector.py         train / predict / explain / persist
+  detector.py         train / predict / explain / tamper-evident persist
   baseline.py         naive speed-threshold defense
   alert.py            EDR-style explainable endpoint alert
+  stream.py           real-time sliding-window detector (online + offline)
   host_agent.py       Tier-2 live keystroke capture (optional pynput)
   labeling.py         Tier-2 emission-window auto-labeling
-  experiments.py      train / evaluate / arms-race / sim-to-real
+  experiments.py      train / evaluate / arms-race / adversarial / sim-to-real
   figures.py          all figures
   cli.py              command-line interface
 scripts/              thin CLI wrappers for each stage
 flipper/payloads/     benign, clearly-labeled DuckyScript test payloads
 docs/                 threat model, feature set, dataset card, architecture
-tests/                pytest suite
+tests/                pytest suite (30 tests)
+.github/              CI, CodeQL scanning, Dependabot
 data/                 de-identified feature CSV + small session sample
 figures/  results/    generated artifacts (regenerable)
 ```

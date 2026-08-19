@@ -125,6 +125,27 @@ def evasion_curve_figure(arms: dict, outdir: str = "figures") -> list[str]:
     return _save(fig, outdir, "evasion_curve")
 
 
+def adversarial_figure(adv: dict, outdir: str = "figures") -> list[str]:
+    levels = adv["levels"]
+    std = adv["standard_detection_rate"]
+    aware = adv["evasion_aware_detection_rate"]
+
+    fig, ax = plt.subplots(figsize=(9, 5))
+    ax.plot(levels, std, "-o", color=C_BASELINE, lw=2.0,
+            label=f"Standard detector (FPR {adv['standard_fpr']:.3f})")
+    ax.plot(levels, aware, "-o", color=C_DETECTOR, lw=2.4,
+            label=f"Evasion-aware retrain (FPR {adv['evasion_aware_fpr']:.3f})")
+    ax.fill_between(levels, std, aware, where=[a >= s for a, s in zip(aware, std)],
+                    color=C_DETECTOR, alpha=0.12, label="recovered by retraining")
+    ax.set_xlabel("Attacker humanization level")
+    ax.set_ylabel("Detection rate (recall)")
+    ax.set_ylim(-0.03, 1.03)
+    ax.set_title("Winning the next round: evasion-aware retraining")
+    ax.legend(fontsize=9, loc="lower left")
+    ax.grid(alpha=0.25)
+    return _save(fig, outdir, "adversarial_retrain")
+
+
 def per_mode_figure(per_mode: dict, outdir: str = "figures") -> list[str]:
     modes = list(per_mode.keys())
     det_recall = [per_mode[m]["detector"]["recall"] for m in modes]

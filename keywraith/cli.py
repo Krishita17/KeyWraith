@@ -3,8 +3,10 @@
     python -m keywraith.cli demo                 # end-to-end in one shot
     python -m keywraith.cli generate --out data/sessions.ndjson
     python -m keywraith.cli train    --out models/detector.pkl
-    python -m keywraith.cli evaluate --model models/detector.pkl
+    python -m keywraith.cli evaluate --model random_forest
     python -m keywraith.cli arms-race
+    python -m keywraith.cli adversarial          # evasion-aware retraining (Tier 3)
+    python -m keywraith.cli stream               # real-time windowed detector
     python -m keywraith.cli figures  --outdir figures
     python -m keywraith.cli report   --outdir results
 """
@@ -66,6 +68,36 @@ def cmd_evaluate(args) -> int:
     return 0
 
 
+def cmd_adversarial(args) -> int:
+    adv = ex.adversarial_retrain(model=args.model, seed=args.seed)
+    if args.out:
+        _write_json(adv, args.out)
+        print(f"[keywraith] adversarial-retrain data -> {args.out}")
+    fg.adversarial_figure(adv, "figures")
+    print("[keywraith] figure -> figures/adversarial_retrain.{png,svg}")
+    print("\n level | standard | evasion-aware | recovered")
+    print(" " + "-" * 46)
+    for lv, s, a in zip(adv["levels"], adv["standard_detection_rate"],
+                        adv["evasion_aware_detection_rate"]):
+        print(f"  {lv:.2f} |  {s:.3f}   |    {a:.3f}      |  {a - s:+.3f}")
+    print(f"\n human FPR: standard={adv['standard_fpr']:.3f} "
+          f"evasion-aware={adv['evasion_aware_fpr']:.3f}")
+    return 0
+
+
+def cmd_stream(args) -> int:
+    bundle = ex.train(seed=args.seed)
+    res = ex.stream_evaluation(bundle, seed=args.seed)
+    if args.out:
+        _write_json(res, args.out)
+    print("[keywraith] real-time sliding-window detector")
+    print(f"  window={res['window']} step={res['step']} consecutive={res['consecutive']}")
+    print(f"  injection catch rate    : {res['injection_catch_rate']:.3f}")
+    print(f"  human false-alarm rate  : {res['human_false_alarm_rate']:.3f}")
+    print(f"  median time-to-detection: {res['median_detect_at_keystroke']} keystrokes")
+    return 0
+
+
 def cmd_arms_race(args) -> int:
     bundle = ex.train(seed=args.seed)
     arms = ex.arms_race(bundle, seed=args.seed)
@@ -85,11 +117,13 @@ def cmd_figures(args) -> int:
     metrics = ex.evaluate(bundle)
     per_mode = ex.per_mode_metrics(bundle)
     arms = ex.arms_race(bundle, seed=args.seed)
+    adv = ex.adversarial_retrain(seed=args.seed)
     made = []
     made += fg.roc_pr_figure(metrics, args.outdir)
     made += fg.iki_distribution_figure(args.outdir)
     made += fg.evasion_curve_figure(arms, args.outdir)
     made += fg.per_mode_figure(per_mode, args.outdir)
+    made += fg.adversarial_figure(adv, args.outdir)
     print(f"[keywraith] wrote {len(made)} figure files to {args.outdir}/")
     for p in made:
         print("   ", p)
@@ -104,17 +138,20 @@ def cmd_report(args) -> int:
     per_mode = ex.per_mode_metrics(bundle)
     arms = ex.arms_race(bundle, seed=args.seed)
     s2r = ex.sim_to_real(bundle)
+    adv = ex.adversarial_retrain(seed=args.seed)
+    stream = ex.stream_evaluation(bundle, seed=args.seed)
 
-    _write_json({"overall": metrics, "per_mode": per_mode,
-                 "sim_to_real": s2r, "arms_race": arms},
+    _write_json({"overall": metrics, "per_mode": per_mode, "sim_to_real": s2r,
+                 "arms_race": arms, "adversarial_retrain": adv, "stream": stream},
                 os.path.join(args.outdir, "metrics.json"))
-    _write_results_table(metrics, per_mode, s2r,
+    _write_results_table(metrics, per_mode, s2r, stream,
                          os.path.join(args.outdir, "results_summary.md"))
 
     fg.roc_pr_figure(metrics, "figures")
     fg.iki_distribution_figure("figures")
     fg.evasion_curve_figure(arms, "figures")
     fg.per_mode_figure(per_mode, "figures")
+    fg.adversarial_figure(adv, "figures")
 
     bundle.detector.save(os.path.join(args.outdir, "detector.pkl"))
     print(f"[keywraith] full report regenerated -> {args.outdir}/ and figures/")
@@ -167,7 +204,7 @@ def _print_metrics(metrics, per_mode, s2r) -> None:
         print(f"   {name:<22} {imp:.4f}")
 
 
-def _write_results_table(metrics, per_mode, s2r, path: str) -> None:
+def _write_results_table(metrics, per_mode, s2r, stream, path: str) -> None:
     d = metrics["detector"]
     b = metrics["baseline"]
     lines = ["# KeyWraith results summary", "",
@@ -190,6 +227,12 @@ def _write_results_table(metrics, per_mode, s2r, path: str) -> None:
               f"| ROC-AUC | {rp['roc_auc']:.4f} |",
               f"| Recall | {rp['recall']:.3f} |",
               f"| FPR | {rp['false_positive_rate']:.4f} |", ""]
+    lines += ["## Real-time sliding-window detector", "",
+              "| Metric | Value |", "|---|---|",
+              f"| Window / step / debounce | {stream['window']} / {stream['step']} / {stream['consecutive']} |",
+              f"| Injection catch rate | {stream['injection_catch_rate']:.3f} |",
+              f"| Human false-alarm rate | {stream['human_false_alarm_rate']:.3f} |",
+              f"| Median time-to-detection (keystrokes) | {stream['median_detect_at_keystroke']} |", ""]
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
@@ -210,14 +253,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     t = sub.add_parser("train", help="train the behavioral detector")
     t.add_argument("--out", default="models/detector.pkl")
-    t.add_argument("--model", choices=["random_forest", "logistic"], default="random_forest")
+    t.add_argument("--model", choices=["random_forest", "gradient_boosting", "logistic"], default="random_forest")
     t.add_argument("--n-human", type=int, default=1500)
     t.add_argument("--n-machine", type=int, default=1500)
     t.add_argument("--seed", type=int, default=17)
     t.set_defaults(func=cmd_train)
 
     e = sub.add_parser("evaluate", help="evaluate detector vs baseline")
-    e.add_argument("--model", choices=["random_forest", "logistic"], default="random_forest")
+    e.add_argument("--model", choices=["random_forest", "gradient_boosting", "logistic"], default="random_forest")
     e.add_argument("--out", default=None)
     e.add_argument("--seed", type=int, default=17)
     e.set_defaults(func=cmd_evaluate)
@@ -226,6 +269,18 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--out", default=None)
     a.add_argument("--seed", type=int, default=17)
     a.set_defaults(func=cmd_arms_race)
+
+    adv = sub.add_parser("adversarial", help="evasion-aware retraining vs standard detector")
+    adv.add_argument("--model", choices=["random_forest", "gradient_boosting", "logistic"],
+                     default="random_forest")
+    adv.add_argument("--out", default=None)
+    adv.add_argument("--seed", type=int, default=17)
+    adv.set_defaults(func=cmd_adversarial)
+
+    st = sub.add_parser("stream", help="evaluate the real-time windowed detector")
+    st.add_argument("--out", default=None)
+    st.add_argument("--seed", type=int, default=17)
+    st.set_defaults(func=cmd_stream)
 
     f = sub.add_parser("figures", help="regenerate all figures")
     f.add_argument("--outdir", default="figures")

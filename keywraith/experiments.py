@@ -49,9 +49,16 @@ def build_dataset(
     n_human: int = 1500,
     n_machine: int = 1500,
     humanized_fraction: float = 0.25,
+    humanized_level_range: tuple[float, float] = (0.2, 0.9),
     seed: int = 17,
 ):
-    """Build a mixed dataset of human, burst/jittered, and humanized sessions."""
+    """Build a mixed dataset of human, burst/jittered, and humanized sessions.
+
+    ``humanized_level_range`` bounds the attacker strength the detector is
+    trained against. The default trains across the whole sweep *except* the
+    fully-humanized extreme, so maximal evasion stays out-of-distribution; the
+    adversarial-retraining experiment varies this range deliberately.
+    """
     gen = KeystrokeStreamGenerator(seed=seed)
     attacker = AdaptiveAttacker(seed=seed + 1)
     sessions = []
@@ -66,11 +73,10 @@ def build_dataset(
         n = int(gen.rng.integers(60, 401))
         prof = DEFAULT_MACHINE_PROFILES[i % len(DEFAULT_MACHINE_PROFILES)]
         sessions.append(gen.machine_session(n, prof))
-    # Train across the whole humanization sweep *except* the fully-humanized
-    # extreme, so maximal evasion stays a genuine out-of-distribution test.
+    lo, hi = humanized_level_range
     for _ in range(n_humanized):
         n = int(gen.rng.integers(60, 401))
-        level = float(attacker.rng.uniform(0.2, 0.9))
+        level = float(attacker.rng.uniform(lo, hi))
         sessions.append(attacker.humanized_session(n, level))
 
     gen.rng.shuffle(sessions)
@@ -91,6 +97,8 @@ def train(
         X, y, ids, test_size=test_size, random_state=seed, stratify=y
     )
     det = BehavioralDetector(model=model, random_state=seed).fit(X_tr, y_tr)
+    # Fix the operating point to a 1% false-alarm budget on the training split.
+    det.tune_threshold(X_tr, y_tr, target_fpr=0.01)
 
     # Fit the baseline threshold to a 1% FPR on training-human sessions.
     human_train = [s for s in sessions if s.label == "human"][: max(50, len(sessions) // 4)]
@@ -210,6 +218,106 @@ def arms_race(
             }
         )
     return {"levels": levels, "rows": rows}
+
+
+def _detection_by_level(detector, levels, n_per_level, seed):
+    """Detection rate of a detector across a humanization sweep."""
+    gen = KeystrokeStreamGenerator(seed=seed)
+    attacker = AdaptiveAttacker(seed=seed + 7)
+    from keywraith.features import sessions_to_matrix as s2m
+
+    rates = []
+    for level in levels:
+        atk = [
+            attacker.humanized_session(int(gen.rng.integers(60, 401)), level)
+            for _ in range(n_per_level)
+        ]
+        Xa, _, _ = s2m(atk)
+        rates.append(float(np.mean(detector.predict(Xa))))
+    return rates
+
+
+def adversarial_retrain(
+    model: str = "random_forest",
+    levels=None,
+    n_per_level: int = 300,
+    seed: int = 17,
+) -> dict:
+    """The arms-race payoff: does evasion-aware retraining recover detection?
+
+    Trains a *standard* detector that has only seen weak humanization (<= 0.5),
+    then an *evasion-aware* detector that has also seen strong humanization
+    (up to 0.95), and compares their detection rate across the full sweep. The
+    evasion-aware detector should reclaim the high-humanization region the
+    standard one lost -- the defender winning the next round of the arms race.
+    """
+    if levels is None:
+        levels = [round(x, 2) for x in np.linspace(0.0, 1.0, 11)]
+
+    # Standard detector: only weak humanization in training. Evasion-aware
+    # detector: strong humanization added to the training set.
+    standard = _train_with_range((0.1, 0.5), model, seed)
+    aware = _train_with_range((0.1, 0.95), model, seed)
+
+    std_rates = _detection_by_level(standard.detector, levels, n_per_level, seed + 100)
+    aware_rates = _detection_by_level(aware.detector, levels, n_per_level, seed + 100)
+
+    attacker = AdaptiveAttacker(seed=seed + 7)
+    costs = [attacker.evasion_cost(230, lv)["slowdown_x"] for lv in levels]
+
+    # False-positive rates on held-out humans -- retraining must not wreck them.
+    return {
+        "levels": levels,
+        "standard_detection_rate": std_rates,
+        "evasion_aware_detection_rate": aware_rates,
+        "attacker_slowdown_x": costs,
+        "standard_fpr": _human_fpr(standard.detector, seed + 200),
+        "evasion_aware_fpr": _human_fpr(aware.detector, seed + 200),
+    }
+
+
+def _train_with_range(level_range, model, seed) -> TrainedBundle:
+    sessions = build_dataset(humanized_level_range=level_range, seed=seed)
+    return train(sessions=sessions, model=model, seed=seed)
+
+
+def _human_fpr(detector, seed: int, n: int = 400) -> float:
+    gen = KeystrokeStreamGenerator(seed=seed)
+    from keywraith.features import sessions_to_matrix as s2m
+
+    humans = [gen.human_session(int(gen.rng.integers(60, 401))) for _ in range(n)]
+    X, _, _ = s2m(humans)
+    return float(np.mean(detector.predict(X)))
+
+
+def stream_evaluation(bundle: TrainedBundle, seed: int = 555, n: int = 150) -> dict:
+    """Evaluate the real-time windowed detector: catch rate + time-to-detection."""
+    from keywraith.stream import StreamDetector
+
+    gen = KeystrokeStreamGenerator(seed=seed)
+    attacker = AdaptiveAttacker(seed=seed + 1)
+    sd = StreamDetector(bundle.detector, window=40, step=5, consecutive=3)
+
+    humans = [gen.human_session(int(gen.rng.integers(120, 401))) for _ in range(n)]
+    injections = [
+        attacker.humanized_session(int(gen.rng.integers(120, 401)),
+                                   float(attacker.rng.uniform(0.2, 0.7)))
+        for _ in range(n)
+    ]
+
+    inj_alerts = [sd.scan_session(s) for s in injections]
+    hum_alerts = [sd.scan_session(s) for s in humans]
+
+    caught = [a for a in inj_alerts if a["sustained_alert"]]
+    detect_keys = [a["detect_at_keystroke"] for a in caught if a["detect_at_keystroke"]]
+    return {
+        "window": sd.window,
+        "step": sd.step,
+        "consecutive": sd.consecutive,
+        "injection_catch_rate": float(np.mean([a["sustained_alert"] for a in inj_alerts])),
+        "human_false_alarm_rate": float(np.mean([a["sustained_alert"] for a in hum_alerts])),
+        "median_detect_at_keystroke": float(np.median(detect_keys)) if detect_keys else None,
+    }
 
 
 def sim_to_real(bundle: TrainedBundle, seed: int = 321) -> dict:

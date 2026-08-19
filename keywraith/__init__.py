@@ -24,6 +24,7 @@ from keywraith.detector import BehavioralDetector
 from keywraith.baseline import SpeedThresholdBaseline
 from keywraith.alert import build_alert, render_alert
 from keywraith.attacker import AdaptiveAttacker
+from keywraith.stream import StreamDetector
 
 __all__ = [
     "__version__",
@@ -39,4 +40,5 @@ __all__ = [
     "build_alert",
     "render_alert",
     "AdaptiveAttacker",
+    "StreamDetector",
 ]

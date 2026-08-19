@@ -60,6 +60,25 @@ def test_arms_race_monotone_pressure_on_baseline():
     assert costs[-1] > costs[0]
 
 
+def test_gradient_boosting_model_trains_and_scores():
+    bundle = ex.train(n_human=250, n_machine=250, model="gradient_boosting", seed=17)
+    m = ex.evaluate(bundle)
+    assert m["detector"]["roc_auc"] > 0.9
+
+
+def test_adversarial_retraining_recovers_high_humanization():
+    adv = ex.adversarial_retrain(
+        levels=[0.0, 0.6, 0.8], n_per_level=120, seed=17
+    )
+    idx = adv["levels"].index(0.8)
+    std = adv["standard_detection_rate"][idx]
+    aware = adv["evasion_aware_detection_rate"][idx]
+    # Evasion-aware retraining reclaims detection the standard detector lost...
+    assert aware > std
+    # ...without wrecking human false positives.
+    assert adv["evasion_aware_fpr"] < 0.1
+
+
 def test_baseline_fit_to_fpr():
     gen = KeystrokeStreamGenerator(seed=5)
     humans = [gen.human_session(200) for _ in range(200)]

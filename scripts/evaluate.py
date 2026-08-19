@@ -16,7 +16,7 @@ from keywraith.cli import cmd_evaluate
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--model", choices=["random_forest", "logistic"], default="random_forest")
+    ap.add_argument("--model", choices=["random_forest", "gradient_boosting", "logistic"], default="random_forest")
     ap.add_argument("--out", default="results/metrics.json")
     ap.add_argument("--seed", type=int, default=17)
     args = ap.parse_args()

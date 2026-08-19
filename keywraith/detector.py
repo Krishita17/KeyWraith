@@ -13,19 +13,30 @@ inspectable baseline.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import pickle
+import warnings
 from dataclasses import dataclass
-from typing import Sequence
 
 import numpy as np
 
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import roc_curve
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from keywraith import __version__
 from keywraith.features import FEATURE_NAMES, extract_features, features_to_vector
 from keywraith.synthetic import Session
+
+# Bumped whenever the on-disk model format changes, so an old artifact loaded by
+# a newer KeyWraith fails loudly instead of silently misbehaving.
+MODEL_FORMAT_VERSION = 2
+
+MODEL_KINDS = ("random_forest", "gradient_boosting", "logistic")
 
 
 @dataclass
@@ -53,6 +64,14 @@ class BehavioralDetector:
                 random_state=random_state,
                 n_jobs=-1,
             )
+        elif model == "gradient_boosting":
+            clf = GradientBoostingClassifier(
+                n_estimators=250,
+                learning_rate=0.05,
+                max_depth=3,
+                subsample=0.9,
+                random_state=random_state,
+            )
         elif model == "logistic":
             clf = LogisticRegression(
                 max_iter=2000,
@@ -60,11 +79,15 @@ class BehavioralDetector:
                 random_state=random_state,
             )
         else:
-            raise ValueError(f"unknown model kind: {model!r}")
+            raise ValueError(
+                f"unknown model kind: {model!r} (choose one of {MODEL_KINDS})"
+            )
         self.pipeline: Pipeline = Pipeline(
             [("scale", StandardScaler()), ("clf", clf)]
         )
         self._fitted = False
+        # Operating point selected for deployment; 0.5 until tuned to a target FPR.
+        self.decision_threshold = 0.5
 
     # --- training ----------------------------------------------------------------
     def fit(self, X: np.ndarray, y: np.ndarray) -> "BehavioralDetector":
@@ -82,23 +105,55 @@ class BehavioralDetector:
         self._fitted = True
         return self
 
+    def tune_threshold(self, X: np.ndarray, y: np.ndarray, target_fpr: float = 0.01) -> float:
+        """Pick and store the decision threshold meeting a target false-positive rate.
+
+        Deployability hinges on not flagging fast human typists, so an operator
+        usually fixes a tolerable false-alarm rate and reads off the threshold.
+        """
+        self._check_fitted()
+        X = self._validate_X(X)
+        scores = self.predict_proba(X)
+        fpr, tpr, thr = roc_curve(y, scores)
+        ok = np.where(fpr <= target_fpr)[0]
+        # Among thresholds meeting the FPR budget, take the one with best recall.
+        best = ok[np.argmax(tpr[ok])] if ok.size else int(np.argmin(fpr))
+        self.decision_threshold = float(np.clip(thr[best], 0.0, 1.0))
+        return self.decision_threshold
+
     # --- inference ---------------------------------------------------------------
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
         """Return P(injected) for each row."""
         self._check_fitted()
+        X = self._validate_X(X)
         return self.pipeline.predict_proba(X)[:, 1]
 
-    def predict(self, X: np.ndarray, threshold: float = 0.5) -> np.ndarray:
-        return (self.predict_proba(X) >= threshold).astype(int)
+    def predict(self, X: np.ndarray, threshold: float | None = None) -> np.ndarray:
+        thr = self.decision_threshold if threshold is None else threshold
+        return (self.predict_proba(X) >= thr).astype(int)
 
-    def score_session(self, session: Session, threshold: float = 0.5) -> Explanation:
+    def score_session(self, session: Session, threshold: float | None = None) -> Explanation:
         """Score one session and explain the decision for an operator."""
+        thr = self.decision_threshold if threshold is None else threshold
         feats = extract_features(session)
         vec = features_to_vector(feats).reshape(1, -1)
         score = float(self.predict_proba(vec)[0])
-        verdict = "injected" if score >= threshold else "human"
+        verdict = "injected" if score >= thr else "human"
         top = self._explain(vec[0])
         return Explanation(score=score, verdict=verdict, top_features=top)
+
+    def _validate_X(self, X: np.ndarray) -> np.ndarray:
+        """Guard against malformed feature matrices before they reach sklearn."""
+        X = np.asarray(X, dtype=float)
+        if X.ndim != 2:
+            raise ValueError(f"expected a 2-D feature matrix, got shape {X.shape}")
+        if X.shape[1] != len(self.feature_names):
+            raise ValueError(
+                f"expected {len(self.feature_names)} features, got {X.shape[1]}"
+            )
+        if not np.all(np.isfinite(X)):
+            raise ValueError("feature matrix contains NaN or inf values")
+        return X
 
     # --- explainability ----------------------------------------------------------
     def global_importances(self) -> list[tuple[str, float]]:
@@ -131,28 +186,94 @@ class BehavioralDetector:
         ]
 
     # --- persistence -------------------------------------------------------------
-    def save(self, path: str) -> None:
+    #
+    # SECURITY: a saved model is a Python pickle (that is how scikit-learn
+    # serializes estimators). Unpickling runs arbitrary code, so a substituted or
+    # tampered model file is a code-execution vector. Two mitigations:
+    #   1. `save()` writes a `<model>.sha256` sidecar with the file digest.
+    #   2. `load()` verifies that digest by default and refuses to unpickle a
+    #      file whose hash does not match, catching tampering/corruption.
+    # This is integrity, not authenticity -- still only load models you trust.
+    def save(self, path: str) -> str:
         self._check_fitted()
+        blob = {
+            "format_version": MODEL_FORMAT_VERSION,
+            "keywraith_version": __version__,
+            "pipeline": self.pipeline,
+            "model_kind": self.model_kind,
+            "feature_names": self.feature_names,
+            "decision_threshold": self.decision_threshold,
+            "class_direction": getattr(self, "class_direction_", None),
+        }
+        data = pickle.dumps(blob, protocol=pickle.HIGHEST_PROTOCOL)
         with open(path, "wb") as fh:
-            pickle.dump(
-                {
-                    "pipeline": self.pipeline,
-                    "model_kind": self.model_kind,
-                    "feature_names": self.feature_names,
-                },
-                fh,
-            )
+            fh.write(data)
+        digest = hashlib.sha256(data).hexdigest()
+        with open(path + ".sha256", "w", encoding="utf-8") as fh:
+            fh.write(f"{digest}  {os.path.basename(path)}\n")
+        return digest
 
     @classmethod
-    def load(cls, path: str) -> "BehavioralDetector":
+    def load(cls, path: str, verify: bool = True, trusted: bool = True) -> "BehavioralDetector":
+        """Load a saved detector.
+
+        ``verify`` checks the ``.sha256`` sidecar and refuses a mismatched or
+        (by default) missing digest. ``trusted`` must remain True to acknowledge
+        that loading unpickles code; loading an untrusted model is refused.
+        """
+        if not trusted:
+            raise ValueError(
+                "refusing to load a model marked untrusted: unpickling executes "
+                "code; only load models from a source you trust"
+            )
         with open(path, "rb") as fh:
-            blob = pickle.load(fh)
+            data = fh.read()
+        actual = hashlib.sha256(data).hexdigest()
+        if verify:
+            expected = cls._read_sidecar_digest(path + ".sha256")
+            if expected is None:
+                raise ValueError(
+                    f"integrity sidecar {path}.sha256 not found; pass verify=False "
+                    "to load without an integrity check (not recommended)"
+                )
+            if not _consttime_eq(actual, expected):
+                raise ValueError(
+                    "model integrity check FAILED: sha256 does not match the "
+                    f"sidecar (file may be tampered or corrupt).\n  expected {expected}\n  actual   {actual}"
+                )
+        blob = pickle.loads(data)
+        fmt = blob.get("format_version")
+        if fmt != MODEL_FORMAT_VERSION:
+            warnings.warn(
+                f"model format v{fmt} != expected v{MODEL_FORMAT_VERSION}; "
+                "load may be unreliable",
+                RuntimeWarning,
+            )
         det = cls(model=blob["model_kind"])
         det.pipeline = blob["pipeline"]
         det.feature_names = blob["feature_names"]
+        det.decision_threshold = blob.get("decision_threshold", 0.5)
+        cd = blob.get("class_direction")
+        if cd is not None:
+            det.class_direction_ = np.asarray(cd)
         det._fitted = True
         return det
+
+    @staticmethod
+    def _read_sidecar_digest(sidecar_path: str) -> str | None:
+        if not os.path.exists(sidecar_path):
+            return None
+        with open(sidecar_path, "r", encoding="utf-8") as fh:
+            first = fh.readline().strip()
+        return first.split()[0] if first else None
 
     def _check_fitted(self) -> None:
         if not self._fitted:
             raise RuntimeError("detector is not fitted; call fit() first")
+
+
+def _consttime_eq(a: str, b: str) -> bool:
+    """Constant-time string comparison for digest checking."""
+    import hmac
+
+    return hmac.compare_digest(a, b)

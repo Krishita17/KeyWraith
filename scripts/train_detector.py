@@ -17,7 +17,7 @@ from keywraith import experiments as ex
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--model", choices=["random_forest", "logistic"], default="random_forest")
+    ap.add_argument("--model", choices=["random_forest", "gradient_boosting", "logistic"], default="random_forest")
     ap.add_argument("--out", default="models/detector.pkl")
     ap.add_argument("--seed", type=int, default=17)
     args = ap.parse_args()

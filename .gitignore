@@ -31,3 +31,4 @@ data/sessions.ndjson
 # Trained models are regenerable from a seed; keep the repo light.
 models/
 results/*.pkl
+results/*.pkl.sha256
