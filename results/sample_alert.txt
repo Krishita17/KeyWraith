@@ -1,0 +1,19 @@
+========================================
+  KEYWRAITH ENDPOINT ALERT  [CRITICAL]  
+========================================
+session   : humanized-0.60-753787
+verdict   : injected   (P(injected)=1.000)
+
+summary:
+  INJECTED keystroke stream: 240 keys in 40.49s (speed 5.9 cps), IKI CV 0.191 vs human median 0.55, 0.0% corrections, 0% of keystrokes <20ms apart.
+
+top contributing features:
+  - dwell_std_ms         = 1.2477      (pushes-injected)
+  - dwell_mean_ms        = 9.4201 ms   (pushes-injected)
+  - dwell_cv             = 0.1325      (pushes-injected)
+  - iki_iqr_ms           = 43.9705 ms   (pushes-injected)
+  - typing_speed_cps     = 5.9267 cps  (pushes-human)
+
+recommended action:
+  Isolate the host session and review the connected HID device; correlate with USB enumeration logs at alert time.
+========================================

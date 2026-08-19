@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Tests / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS
+.DS_Store
+
+# Local raw captures (Tier 2). NEVER commit raw keystroke captures or anything
+# that could contain typed text -- only de-identified feature CSVs are tracked.
+data/capture*.ndjson
+data/raw/
+*.local.ndjson
+
+# The full synthetic session dump is large and fully regenerable from a seed
+# (`make generate`). Only the de-identified feature CSV and a small sample of
+# sessions are tracked; the 80MB+ full dump is not.
+data/sessions.ndjson
+
+# Trained models are regenerable from a seed; keep the repo light.
+models/
+results/*.pkl

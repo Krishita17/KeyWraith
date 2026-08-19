@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use KeyWraith in academic work, please cite it as below."
+title: "KeyWraith: Adaptive BadUSB/HID Attack Emulation + Behavioral Endpoint Detection"
+abstract: >-
+  KeyWraith is a defensive-security research platform that uses a Flipper Zero as
+  a controlled BadUSB/HID keystroke-injection emulator to generate a labeled
+  human-vs-injected typing dataset, trains a behavioral (EDR-style) detector on
+  timing and cadence features, and red-teams that detector with an adaptive,
+  humanized injection attacker to quantify the detection-versus-evasion-cost
+  tradeoff.
+type: software
+authors:
+  - family-names: Choksi
+    given-names: Krishita Sanjay
+    alias: Krishita17
+version: 0.1.0
+license: MIT
+date-released: 2026-08-18
+keywords:
+  - BadUSB
+  - HID injection
+  - keystroke dynamics
+  - endpoint detection
+  - EDR
+  - Flipper Zero
+  - adversarial evasion
+repository-code: "https://github.com/Krishita17/KeyWraith"

@@ -1,0 +1,14 @@
+REM ============================================================
+REM  KeyWraith benign test payload -- JITTERED mode
+REM  Purpose: generate labeled injected-keystroke DATA only.
+REM  Harmless marker phrase, host YOU OWN, no commands/creds.
+REM  See docs/threat_model.md.
+REM ============================================================
+REM  A small inter-key delay stands in for a naive evasion attempt.
+REM  DuckyScript itself has no per-key jitter primitive; the humanized
+REM  timing sweep is done in software by keywraith.attacker.
+DEFAULT_DELAY 15
+STRING KEYWRAITH BENIGN TEST MARKER 0003 the quick brown fox jumps over the lazy dog
+ENTER
+STRING KEYWRAITH BENIGN TEST MARKER 0004 typing sample for behavioral detection research
+ENTER

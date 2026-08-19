@@ -1,0 +1,13 @@
+REM ============================================================
+REM  KeyWraith benign test payload -- BURST mode
+REM  Purpose: generate labeled injected-keystroke DATA only.
+REM  It types a harmless marker phrase into a text field on a
+REM  host YOU OWN. It does NOT run commands, open shells,
+REM  download anything, or touch credentials. See docs/threat_model.md.
+REM ============================================================
+REM  Classic max-speed injection: minimal inter-key delay.
+DEFAULT_DELAY 0
+STRING KEYWRAITH BENIGN TEST MARKER 0001 the quick brown fox jumps over the lazy dog
+ENTER
+STRING KEYWRAITH BENIGN TEST MARKER 0002 typing sample for behavioral detection research
+ENTER
